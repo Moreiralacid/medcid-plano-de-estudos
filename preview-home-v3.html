@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="pt-BR">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MEDCID — Prévia da página inicial</title><style>body{margin:0;font:16px system-ui;background:#0e0d14;color:#f3f2f8;display:grid;place-items:center;min-height:100vh}main{padding:24px}</style></head>
+<body><main id="boot" role="status">Carregando a prévia MEDCID...</main>
+<script>
+(async()=>{
+  const paths=['loader-v5.html','app-base-v4.html','override-v6-a.txt','override-v6-b.txt','override-v6-c.txt','override-v7-ap2.txt','override-v8-ciclo.txt','override-v9-central.txt','override-v10-roadmap.txt','override-v11-simplify.txt','override-v12-metricas.txt','override-v13-home.txt'];
+  const files=await Promise.all(paths.map(async p=>{const res=await fetch('./'+p+'?ref=home-v3-preview',{cache:'no-store'});if(!res.ok)throw Error(p);return res.text()}));
+  const loader=files[0],p0=loader.indexOf('const p='),p1=loader.indexOf(',f=[];',p0);
+  if(p0<0||p1<0)throw Error('Patches v5 não encontrados');
+  let base=files[1];
+  for(const [from,to] of JSON.parse(loader.slice(p0+8,p1))){if(base.split(from).length!==2)throw Error('Patch incompatível');base=base.replace(from,to);}
+  base=base.replace('    const CURRENT_DATA_VERSION = 5;\n','    const CURRENT_DATA_VERSION = 7;\n');
+  const hook='    window.completeReview=completeReview; window.rebalanceReviewBacklog=rebalanceReviewBacklog; window.editReviewGroup=editReviewGroup;';
+  if(!base.includes(hook))throw Error('Ponto de injeção ausente');
+  base=base.replace(hook,()=>files.slice(2).join('\n')+'\n'+hook);
+  base=base.replace("const todayISO = () => new Date().toISOString().slice(0,10);","const todayISO = () => {const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');}");
+  base=base.replaceAll('medcid_planner_v2','medcid_preview_home_v3').replaceAll('medcid_planner_last_backup','medcid_preview_home_v3_backup');
+  base=base.replace(/function setupPWA\(\)\s*\{/,'function setupPWA(){ return;');
+  base=base.replace(/<link[^>]+(?:manifest\.json|icons\/icon-[^"]+)[^>]*>/g,'');
+  base=base.replace('<body>','<body><div style="font:600 12px system-ui;text-align:center;padding:8px;background:#ede9fe;color:#4c1d95">PRÉVIA INDEPENDENTE · dados locais separados do site em produção</div>');
+  document.open();document.write(base);document.close();
+})().catch(e=>{console.error(e);document.getElementById('boot').textContent='Não foi possível carregar a prévia. O site original não foi alterado.';});
+</script></body></html>
