@@ -1,0 +1,171 @@
+/* MEDCID v15 — calculadora de notas UEA por disciplina.
+   Fonte oficial: https://sag.uea.edu.br/index.php/vida-academica/avaliacao-formula/
+   As notas e os pesos são armazenados no próprio backup, sem substituir avaliações antigas. */
+(function(){
+  const MIN_DIRECT=8, MIN_PF=4, MIN_FINAL=6, MAX_GRADE=10, EPS=1e-9;
+  const fmt=n=>Number(n).toLocaleString('pt-BR',{minimumFractionDigits:1,maximumFractionDigits:2});
+  const cmp=(a,b)=>a+EPS>=b;
+  const bound=(v,min,max)=>Math.min(max,Math.max(min,v));
+  const normalizedGrade=v=>v===null||v===undefined||v===''||!Number.isFinite(Number(v))||Number(v)<0||Number(v)>10?null:Number(v);
+  const normalizedWeight=v=>v===''||!Number.isFinite(Number(v))||Number(v)<=0||Number(v)>100?1:Number(v);
+  const defaults=()=>({count:4,grades:[null,null,null,null],weights:[1,1,1,1],pf:null});
+  function clean(record){
+    const raw=record||{};
+    return {count:bound(Math.round(Number(raw.count)||4),1,4),
+      grades:Array.from({length:4},(_,i)=>normalizedGrade(raw.grades?.[i])),
+      weights:Array.from({length:4},(_,i)=>normalizedWeight(raw.weights?.[i])),
+      pf:normalizedGrade(raw.pf)};
+  }
+  function calculate(record){
+    const r=clean(record),weights=r.weights.slice(0,r.count),grades=r.grades.slice(0,r.count);
+    const totalW=weights.reduce((a,b)=>a+b,0);
+    let sum=0,knownW=0,missing=0;
+    grades.forEach((g,i)=>{if(g===null)missing++;else{sum+=g*weights[i];knownW+=weights[i];}});
+    const remainW=weights.reduce((a,w,i)=>a+(grades[i]===null?w:0),0),min=sum/totalW,max=(sum+MAX_GRADE*remainW)/totalW,partial=knownW?sum/knownW:null;
+    const need=target=>remainW?(target*totalW-sum)/remainW:null;
+    const pfMin=missing?null:Math.max(0,MIN_FINAL*3-2*min);
+    const targetWithPF=r.pf===null?null:Math.min(MIN_DIRECT,Math.max(MIN_PF,(MIN_FINAL*3-r.pf)/2));
+    const final=missing||r.pf===null||!cmp(min,MIN_PF)||cmp(min,MIN_DIRECT)?null:(2*min+r.pf)/3;
+    let status,kind;
+    if(cmp(min,MIN_DIRECT)){status=missing?'Dispensa garantida pelas notas':'Dispensa de PF';kind='good';}
+    else if(!cmp(max,MIN_PF)){status=missing?'Reprovação por nota inevitável':'Reprovação direta por nota';kind='bad';}
+    else if(missing&&cmp(max,MIN_DIRECT)){status='Dispensa de PF ainda possível';kind='neutral';}
+    else if(missing){status='PF necessária para aprovação';kind='warn';}
+    else if(r.pf===null){status='Prova final necessária';kind='warn';}
+    else if(cmp(final,MIN_FINAL)){status='Aprovação com PF informada';kind='good';}
+    else {status='Reprovação com PF informada';kind='bad';}
+    return {r,sum,totalW,knownW,remainW,missing,partial,min,max,needDirect:need(MIN_DIRECT),needEligible:need(MIN_PF),pfMin,final,targetWithPF,needWithPF:targetWithPF===null?null:need(targetWithPF),status,kind};
+  }
+  // Arredonda a meta para cima a duas casas, nunca promete aprovação por arredondamento para baixo.
+  function ceiling(n){return Math.ceil((n-EPS)*100)/100;}
+  function requirement(n){
+    if(n===null)return '—';
+    if(n<=EPS)return '0,0';
+    if(!cmp(MAX_GRADE,n))return 'Impossível';
+    return fmt(ceiling(n));
+  }
+  function precision(n){return Number(n).toLocaleString('pt-BR',{minimumFractionDigits:1,maximumFractionDigits:4});}
+  let activeId=null;
+  const book=()=>Array.isArray(state.medcidGrades)?state.medcidGrades:[];
+  const get=id=>clean(book().find(x=>x&&String(x.subjectId)===String(id)));
+  function set(id,data){
+    const records=book().filter(x=>x&&String(x.subjectId)!==String(id));
+    state.medcidGrades=[...records,{subjectId:String(id),...clean(data)}];
+    const ok=save();if(ok===false)toast('Não foi possível salvar as notas neste dispositivo.');
+  }
+  const esc=escapeHtml;
+  const metric=(label,val,description,tone='')=>'<div class="mc15-metric '+tone+'"><span>'+esc(label)+'</span><strong>'+esc(val)+'</strong><small>'+esc(description)+'</small></div>';
+  function resultHTML(c){
+    const {r,missing,partial,min,max,needDirect,needEligible,pfMin,final,targetWithPF,needWithPF,status,kind}=c;
+    let html='<div class="mc15-status '+kind+'"><strong>'+esc(status)+'</strong><span>'+esc((r.count-missing)+' de '+r.count+' APs preenchidas')+'</span></div>';
+    let cards=[];
+    if(missing){
+      cards.push(metric('Média das APs já feitas',partial===null?'—':precision(partial),'Considera apenas as notas informadas.'));
+      cards.push(metric('Meta nas APs restantes',requirement(needDirect),'Média ponderada necessária para dispensar PF.',!cmp(10,needDirect)?'bad':''));
+      cards.push(metric('Mínimo nas APs restantes',requirement(needEligible),'Para alcançar média 4 e ter direito à PF.',!cmp(10,needEligible)?'bad':''));
+      cards.push(metric('Faixa possível da média',precision(min)+' a '+precision(max),'Se as APs restantes variarem de 0 a 10.'));
+      if(targetWithPF!==null){
+        cards.push(metric('Com PF de '+fmt(r.pf),requirement(needWithPF),targetWithPF===MIN_DIRECT?'Dispensa direta é a rota viável nessa simulação.':'Média ponderada necessária nas APs restantes para aprovação.',!cmp(10,needWithPF)?'bad':''));
+      }
+    }else{
+      cards.push(metric('Média das APs',precision(min),'Média ponderada das '+r.count+' avaliações.'));
+      if(cmp(min,MIN_DIRECT)){
+        cards.push(metric('PF necessária','Não','Média mínima 8 atingida.','good'));
+      }else if(!cmp(min,MIN_PF)){
+        cards.push(metric('PF','Sem acesso','Média das APs abaixo de 4.','bad'));
+      }else{
+        cards.push(metric('Nota mínima na PF',requirement(pfMin),'Para média final de pelo menos 6.','warn'));
+        if(final!==null)cards.push(metric('Média final simulada',precision(final),'Com a nota de PF informada.',cmp(final,MIN_FINAL)?'good':'bad'));
+      }
+    }
+    html+='<div class="mc15-metrics" aria-live="polite">'+cards.join('')+'</div>';
+    return html;
+  }
+  function renderSummary(){
+    const dest=$('#mc15Summary');if(!dest)return;
+    const subs=Array.isArray(state.subjects)?state.subjects:[];
+    dest.innerHTML=subs.map(s=>{
+      const c=calculate(get(s.id)),has=c.r.grades.slice(0,c.r.count).some(v=>v!==null);
+      const label=has?c.status:'Sem notas cadastradas';
+      return '<button type="button" class="mc15-summary-row" data-grade-subject="'+esc(s.id)+'"><span>'+esc(s.name)+'</span><small>'+esc(label)+'</small><b>'+esc(c.partial===null?'—':precision(c.partial))+'</b></button>';
+    }).join('');
+  }
+  function renderResult(){
+    const el=$('#mc15Results');if(el&&activeId!==null)el.innerHTML=resultHTML(calculate(get(activeId)));
+    renderSummary();
+  }
+  function fieldsHTML(r){
+    const visible=Array.from({length:r.count},(_,i)=>'<label class="mc15-field" for="mc15AP'+i+'"><span>AP'+(i+1)+'</span><input id="mc15AP'+i+'" type="number" inputmode="decimal" min="0" max="10" step="0.01" placeholder="—" data-grade-index="'+i+'" value="'+(r.grades[i]??'')+'"></label>').join('');
+    const weights=Array.from({length:r.count},(_,i)=>'<label class="mc15-field" for="mc15W'+i+'"><span>Peso AP'+(i+1)+'</span><input id="mc15W'+i+'" type="number" inputmode="decimal" min="0.01" max="100" step="0.01" data-weight-index="'+i+'" value="'+r.weights[i]+'" required></label>').join('');
+    return '<div class="mc15-inputs">'+visible+'</div><div class="mc15-controls"><label class="mc15-field" for="mc15Count"><span>Quantidade de APs</span><select id="mc15Count">'+[1,2,3,4].map(n=>'<option value="'+n+'"'+(n===r.count?' selected':'')+'>'+n+'</option>').join('')+'</select></label><label class="mc15-field" for="mc15PF"><span>PF (obtida ou simulada)</span><input id="mc15PF" type="number" inputmode="decimal" min="0" max="10" step="0.01" placeholder="Opcional" value="'+(r.pf??'')+'"></label></div><details id="mc15Weights"><summary>Configurar pesos das APs</summary><div class="mc15-inputs">'+weights+'</div><p class="mc15-help">Peso 1 em todas as APs = média aritmética. Ajuste apenas se o plano de ensino definir pesos diferentes.</p></details><p class="mc15-help" id="mc15Error" role="status"></p>';
+  }
+  let lastKey='';
+  function renderGrades(force=false){
+    const root=$('#mc15GradeBook');if(!root)return;
+    const subjects=Array.isArray(state.subjects)?state.subjects:[];
+    if(!subjects.some(s=>String(s.id)===activeId))activeId=subjects.length?String(subjects[0].id):null;
+    const signature=JSON.stringify([subjects.map(s=>[s.id,s.name]),activeId,activeId===null?null:get(activeId)]);
+    if(!force&&lastKey===signature)return;
+    lastKey=signature;
+    if(activeId===null){root.innerHTML='<h2>Calculadora de notas</h2><p class="mc15-help">Cadastre uma disciplina para calcular as notas.</p>';return;}
+    const r=get(activeId),weightsOpen=!!$('#mc15Weights')?.open;
+    root.innerHTML='<div class="mc15-head"><div><h2>Calculadora de notas</h2><p class="mc15-help">Registre as APs concluídas; deixe as futuras em branco.</p></div><label class="mc15-field mc15-subject" for="mc15Subject"><span>Disciplina</span><select id="mc15Subject">'+subjects.map(s=>'<option value="'+esc(s.id)+'"'+(String(s.id)===activeId?' selected':'')+'>'+esc(s.name)+'</option>').join('')+'</select></label></div>'+fieldsHTML(r)+'<div id="mc15Results"></div><details class="mc15-all"><summary>Todas as disciplinas</summary><div id="mc15Summary"></div></details><details class="mc15-rules"><summary>Regras de cálculo da UEA</summary><p>Dispensa de PF: média das APs ≥ 8,0. Acesso à PF: média das APs ≥ 4,0 e menor que 8,0. Média final = (2 × média das APs + PF) ÷ 3. Aprovação após PF: média final ≥ 6,0. A nota mínima da PF = 18 − 2 × média das APs. Pressupõe frequência ≥ 75%. Critérios específicos do plano de ensino podem exigir ajustes. <a href="https://sag.uea.edu.br/index.php/vida-academica/avaliacao-formula/" target="_blank" rel="noopener noreferrer">Fonte oficial UEA</a>.</p></details>';
+    if(weightsOpen)$('#mc15Weights').open=true;
+    renderResult();
+  }
+  function mount(){
+    const panel=$('#diagnostico');if(!panel||$('#mc15GradeBook'))return;
+    const root=document.createElement('section');root.id='mc15GradeBook';root.className='card mc15-card';
+    const before=$('#v11PrioritySection');if(before)panel.insertBefore(root,before);else panel.append(root);
+    const st=document.createElement('style');st.id='mc15GradeStyle';st.textContent=`
+      #mc15GradeBook{display:grid;gap:12px;margin-top:15px;min-width:0;border-radius:14px;padding:18px;box-shadow:none}
+      #mc15GradeBook h2{margin:0;font-size:20px;line-height:1.3;letter-spacing:-.02em}
+      #mc15GradeBook .mc15-head{display:flex;align-items:end;justify-content:space-between;gap:15px}
+      #mc15GradeBook .mc15-help{font-size:12px;color:var(--muted);line-height:1.5;margin:3px 0 0}
+      #mc15GradeBook .mc15-field{display:grid;gap:5px;min-width:0;font-size:12px;color:var(--muted);font-weight:650}
+      #mc15GradeBook input,#mc15GradeBook select{width:100%;min-height:44px;background:var(--surface-2);border:1px solid var(--line);color:var(--text);border-radius:9px;padding:8px 10px;font-size:15px}
+      #mc15GradeBook .mc15-subject{width:min(100%,300px)}
+      #mc15GradeBook .mc15-inputs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+      #mc15GradeBook .mc15-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+      #mc15GradeBook summary{min-height:44px;display:list-item;padding:12px 0;cursor:pointer;font-size:13px;font-weight:700;color:var(--primary)}
+      #mc15GradeBook .mc15-status{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;border:1px solid var(--line);background:var(--surface-2);border-radius:9px;padding:12px;font-size:14px}
+      #mc15GradeBook .mc15-status span{font-size:12px;color:var(--muted)}
+      #mc15GradeBook .mc15-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:10px}
+      #mc15GradeBook .mc15-metric{display:grid;gap:4px;padding:12px;border:1px solid var(--line);border-radius:9px;min-width:0}
+      #mc15GradeBook .mc15-metric span,#mc15GradeBook .mc15-metric small{font-size:12px;color:var(--muted);line-height:1.4}
+      #mc15GradeBook .mc15-metric strong{font-size:clamp(18px,2.1vw,26px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+      #mc15GradeBook .good strong{color:#157647}.dark #mc15GradeBook .good strong{color:#75e4ad}
+      #mc15GradeBook .warn strong{color:#9a4d06}.dark #mc15GradeBook .warn strong{color:#ffd191}
+      #mc15GradeBook .bad strong{color:#b42318}.dark #mc15GradeBook .bad strong{color:#ffaaa4}
+      #mc15GradeBook .mc15-summary-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:10px;text-align:left;width:100%;align-items:center;min-height:44px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--text);padding:9px 0}
+      #mc15GradeBook .mc15-summary-row small{color:var(--muted);overflow-wrap:anywhere}
+      #mc15GradeBook .mc15-rules p{font-size:12px;line-height:1.65;color:var(--muted);margin:0}
+      #mc15GradeBook .mc15-rules a{color:var(--primary)}
+      #mc15GradeBook #mc15Error:empty{display:none}
+      @media(max-width:650px){#mc15GradeBook{padding:14px}#mc15GradeBook .mc15-head{display:grid;gap:10px}#mc15GradeBook .mc15-subject{width:100%}#mc15GradeBook .mc15-inputs{grid-template-columns:repeat(2,minmax(0,1fr))}#mc15GradeBook .mc15-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}#mc15GradeBook .mc15-summary-row{grid-template-columns:minmax(0,1fr) auto}#mc15GradeBook .mc15-summary-row small{grid-column:1;grid-row:2}#mc15GradeBook .mc15-summary-row b{grid-column:2;grid-row:1/3}}
+    `;document.head.append(st);
+    root.addEventListener('change',e=>{
+      const el=e.target;if(el.id==='mc15Subject'){activeId=el.value;renderGrades(true);}
+      if(el.id==='mc15Count'&&activeId!==null){const r=get(activeId);r.count=Number(el.value);set(activeId,r);renderGrades(true);}
+    });
+    root.addEventListener('input',e=>{
+      const el=e.target;if(activeId===null||el.tagName!=='INPUT')return;
+      const weight=el.hasAttribute('data-weight-index'),grade=el.hasAttribute('data-grade-index'),pf=el.id==='mc15PF';
+      if(!weight&&!grade&&!pf)return;
+      const error=$('#mc15Error');
+      if(el.validity.badInput||(weight&&el.value==='')||!el.checkValidity()){if(error)error.textContent=weight?'Informe um peso maior que zero.':'Informe uma nota entre 0 e 10.';return;}
+      if(error)error.textContent='';
+      const r=get(activeId),val=el.value===''?null:el.valueAsNumber;
+      if(weight)r.weights[Number(el.dataset.weightIndex)]=val;
+      else if(grade)r.grades[Number(el.dataset.gradeIndex)]=val;
+      else r.pf=val;
+      set(activeId,r);
+      lastKey=JSON.stringify([state.subjects.map(s=>[s.id,s.name]),activeId,get(activeId)]);
+      renderResult();
+    });
+    root.addEventListener('click',e=>{const b=e.target.closest('button[data-grade-subject]');if(b){activeId=b.dataset.gradeSubject;renderGrades(true);$('#mc15Subject')?.focus();}});
+    renderGrades(true);
+  }
+  const prevRender=renderAll;renderAll=function(){const r=prevRender.apply(this,arguments);renderGrades();return r;};
+  const prevInit=init;init=function(){const r=prevInit.apply(this,arguments);mount();return r;};
+})();
