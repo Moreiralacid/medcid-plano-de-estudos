@@ -4,8 +4,8 @@
 <body><main id="boot" role="status">Carregando a prévia MEDCID...</main>
 <script>
 (async()=>{
-  const paths=['loader-v5.html','app-base-v4.html','override-v6-a.txt','override-v6-b.txt','override-v6-c.txt','override-v7-ap2.txt','override-v8-ciclo.txt','override-v9-central.txt','override-v10-roadmap.txt','override-v11-simplify.txt','override-v12-metricas.txt','override-v13-home.txt'];
-  const files=await Promise.all(paths.map(async p=>{const res=await fetch('./'+p+'?ref=home-v3-preview',{cache:'no-store'});if(!res.ok)throw Error(p);return res.text()}));
+  const paths=['loader-v5.html','app-base-v4.html','override-v6-a.txt','override-v6-b.txt','override-v6-c.txt','override-v7-ap2.txt','override-v8-ciclo.txt','override-v9-central.txt','override-v10-roadmap.txt','override-v11-simplify.txt','override-v12-metricas.txt','override-v13-home.txt','override-v14-diagnostico.txt'];
+  const files=await Promise.all(paths.map(async p=>{const res=await fetch('./'+p+'?ref=home-v3-diagnostico-preview',{cache:'no-store'});if(!res.ok)throw Error(p);return res.text()}));
   const loader=files[0],p0=loader.indexOf('const p='),p1=loader.indexOf(',f=[];',p0);
   if(p0<0||p1<0)throw Error('Patches v5 não encontrados');
   let base=files[1];
