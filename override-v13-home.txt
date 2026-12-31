@@ -1,0 +1,152 @@
+/* MEDCID — página inicial enxuta. Usa o estado existente e preserva as outras telas. */
+(function(){
+  const iso=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+  const shift=(d,n)=>{const x=parseISO(d);x.setDate(x.getDate()+n);return iso(x);};
+  const today=()=>iso(new Date());
+  const fmt=d=>parseISO(d).toLocaleDateString('pt-BR',{day:'2-digit',month:'short'}).replace('.','');
+  const esc=escapeHtml;
+  const arr=x=>Array.isArray(x)?x:[];
+  const num=x=>Number.isFinite(Number(x))?Math.max(0,Number(x)):0;
+  const dayNames=['DOM','SEG','TER','QUA','QUI','SEX','SAB'];
+  const labels=['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'];
+  const icon=(name)=>({play:'▶',review:'↻',calendar:'▦',study:'▤',exam:'!',chart:'↗',plan:'☷'}[name]||'•');
+  const duration=m=>m>=60?Math.floor(m/60)+'h'+(m%60?' '+m%60+'min':''):m+' min';
+  function planDate(p){return p.date||shift(state.recovery?.profile?.start||today(),num(p.day));}
+  function pendingReviewsHome(){
+    return arr(state.reviews).flatMap(g=>arr(g.items).filter(i=>!i.done&&i.date&&i.date<=today()).map(i=>({g,i})))
+      .sort((a,b)=>a.i.date.localeCompare(b.i.date)||({'Alta':0,'Média':1,'Baixa':2}[a.g.priority]??1)-({'Alta':0,'Média':1,'Baixa':2}[b.g.priority]??1));
+  }
+  function metrics(from,to){
+    const inRange=d=>typeof d==='string'&&d.slice(0,10)>=from&&d.slice(0,10)<=to;
+    const logs=arr(state.cycle?.log).filter(x=>inRange(x.date));
+    const qs=arr(state.questions).filter(x=>inRange(x.date));
+    const done=arr(state.reviews).flatMap(g=>arr(g.items)).filter(i=>i.done&&inRange(i.completedAt));
+    const total=qs.reduce((s,q)=>s+num(q.total),0),correct=qs.reduce((s,q)=>s+Math.min(num(q.correct),num(q.total)),0);
+    const days=new Set([...logs.map(x=>x.date),...qs.map(x=>x.date),...done.map(x=>x.completedAt)].map(d=>d?.slice(0,10)));
+    return {minutes:Math.round(logs.reduce((s,l)=>s+num(l.minutes),0)),total,correct,acc:total?Math.round(correct/total*100):null,reviews:done.length,days};
+  }
+  function delta(a,b,unit=''){
+    if(a===null||b===null)return 'Sem base comparável';
+    const d=a-b;return d===0?'Igual ao período anterior':(d>0?'+':'−')+Math.abs(d)+unit+' vs. semana anterior';
+  }
+  function dayAgenda(d){
+    const rows=[];
+    const dow=dayNames[parseISO(d).getDay()];
+    arr(state.schedule).filter(x=>String(x.day).toUpperCase()===dow).forEach(x=>rows.push({kind:'calendar',when:x.time||'Horário livre',title:x.activity||'Compromisso',meta:[x.type,x.place].filter(Boolean).join(' · '),sort:x.time||'97'}));
+    arr(state.subjects).forEach(s=>{if(subjectAssessment(s).exam===d)rows.push({kind:'exam',when:'Prova',title:s.name,meta:'Avaliação',sort:'00'});});
+    arr(state.recovery?.plan).filter(p=>planDate(p)===d&&!['class','review'].includes(p.source)&&p.status!=='Fixo'&&p.status!=='Concluída').forEach(p=>rows.push({kind:'study',when:p.minutes?duration(num(p.minutes)):'Estudo',title:p.topic||p.subject||p.type,meta:[p.subject,p.type].filter(Boolean).join(' · '),sort:'99'}));
+    const due=arr(state.reviews).flatMap(g=>arr(g.items).filter(i=>!i.done&&i.date===d));
+    if(due.length)rows.push({kind:'review',when:'Revisões',title:due.length+' '+(due.length===1?'revisão programada':'revisões programadas'),meta:'Na agenda acadêmica',sort:'98'});
+    return rows.sort((a,b)=>a.sort.localeCompare(b.sort));
+  }
+  function nextExam(d){
+    return arr(state.subjects).map(s=>({s,date:subjectAssessment(s).exam})).filter(x=>x.date&&x.date>=d).sort((a,b)=>a.date.localeCompare(b.date))[0];
+  }
+  function action(reviews,d){
+    const current=state.cycle?.blocks?.[state.cycle?.pos||0];
+    const subject=current?cicloSubject(current.subjectId):null;
+    const suggestion=subject?cicloSuggest(subject):null;
+    if(state.cycle?.timer?.running&&subject)return {label:'Sessão em andamento',title:subject.name,desc:suggestion?.topic?.name||'Continue a sessão iniciada.',kind:'play',cta:'Retomar sessão',route:'ciclo'};
+    if(reviews.length){const {g,i}=reviews[0];const late=i.date<d;return {label:late?'Revisão atrasada':'Revisão de hoje',title:g.topic||g.subject||'Revisão',desc:[g.subject,i.label,(late?'Venceu em ':'Para hoje · ')+fmt(i.date)].filter(Boolean).join(' · '),kind:'review',cta:'Abrir agenda de revisões',route:'horario',review:{g,i}};}
+    const p=arr(state.recovery?.plan).find(p=>planDate(p)===d&&!['class','review'].includes(p.source)&&!['Fixo','Concluída'].includes(p.status));
+    if(p)return {label:'Próximo bloco do plano',title:p.topic||p.subject||'Estudo planejado',desc:[p.subject,p.type,p.minutes?duration(num(p.minutes)):''].filter(Boolean).join(' · '),kind:'plan',cta:'Abrir plano de hoje',route:'plano7'};
+    if(subject)return {label:'Próximo bloco do ciclo',title:suggestion?.topic?.name||subject.name,desc:[subject.name,suggestion?.kind,duration(num(current.minutes))].filter(Boolean).join(' · '),kind:'play',cta:'Abrir ciclo de estudos',route:'ciclo'};
+    return {label:'Comece pelo planejamento',title:'Organize suas disciplinas',desc:'Cadastre os assuntos do semestre para montar seu ciclo de estudos.',kind:'study',cta:'Abrir disciplinas',route:'disciplinas'};
+  }
+  function mount(){
+    if($('#medcidHomeV13'))return;
+    const home=$('#inicio');if(!home)return;
+    // Mantém os elementos antigos disponíveis aos renderizadores legados, fora da árvore acessível.
+    const old=document.createElement('div');old.id='medcidHomeLegacy';old.hidden=true;
+    while(home.firstChild)old.appendChild(home.firstChild);
+    home.appendChild(old);
+    const root=document.createElement('div');root.id='medcidHomeV13';home.prepend(root);
+    const header=document.querySelector('.hero');
+    if(header){
+      header.classList.add('mc13-header');
+      const copy=header.firstElementChild;
+      if(copy)copy.innerHTML='<a class="mc13-brand" href="#/inicio" aria-label="MEDCID, início"><span class="mc13-mark" aria-hidden="true">M</span><span><b>MEDCID</b><small>Planner</small></span></a>';
+      const controls=header.querySelector('.hero-actions');
+      const theme=$('#darkToggle');if(theme){theme.innerHTML='<span aria-hidden="true">◐</span><span>Tema</span>';theme.setAttribute('aria-label','Alternar tema claro e escuro');}
+      if(controls){
+        const details=document.createElement('details');details.className='mc13-data';details.innerHTML='<summary>Dados</summary><div class="mc13-data-menu"></div>';
+        const menu=details.lastElementChild;
+        ['exportData','importBtn','resetData'].forEach(id=>{const b=$('#'+id);if(b)menu.append(b);});
+        controls.append(details);
+        const toggle=document.createElement('button');toggle.type='button';toggle.className='mc13-menu-toggle';toggle.id='mc13Menu';toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-controls','mc13Sidebar');toggle.textContent='Menu';controls.append(toggle);
+        const sidebar=document.querySelector('.sidebar');if(sidebar)sidebar.id='mc13Sidebar';
+        toggle.addEventListener('click',()=>{const open=document.body.classList.toggle('mc13-menu-open');toggle.setAttribute('aria-expanded',String(open));});
+      }
+    }
+    const tab=$('.tab[data-tab="inicio"]');if(tab){const n=[...tab.childNodes].find(x=>x.nodeType===Node.TEXT_NODE);if(n)n.textContent=' Início';}
+    const st=document.createElement('style');st.id='mc13Style';st.textContent=`
+      body{--bg:#fafafd;--surface:#fff;--surface-2:#f2f1f8;--text:#1b1827;--muted:#625f73;--line:#dedce6;--primary:#6a3bb7;--primary-2:#6a3bb7;--accent:#1263a6;--shadow:none;background:var(--bg)}
+      body.dark{--bg:#0e0d14;--surface:#17161f;--surface-2:#22212d;--text:#f3f2f8;--muted:#b5b1c4;--line:#353343;--primary:#b299f3;--primary-2:#b299f3;--accent:#85bcf5;--shadow:none;background:var(--bg)}
+      .app{max-width:1540px;padding:20px 26px}
+      .mc13-header.hero{border-radius:14px;background:var(--surface);border:1px solid var(--line);box-shadow:none;overflow:visible;padding:10px 16px;color:var(--text);gap:12px;min-height:64px}
+      .mc13-header:before{display:none}.mc13-brand{display:inline-flex;align-items:center;gap:11px;text-decoration:none;color:var(--text)}.mc13-brand b{display:block;letter-spacing:.04em;font-size:15px;line-height:1.18}.mc13-brand small{display:block;color:var(--muted);font-size:12px}
+      .mc13-mark{display:grid;place-items:center;width:38px;height:38px;background:#6a3bb7;color:white;border-radius:11px;font-size:18px;font-weight:900}
+      .mc13-header .hero-actions{gap:8px;align-items:center}.mc13-header .btn,.mc13-data summary,.mc13-menu-toggle{color:var(--text);background:var(--surface-2);border:1px solid var(--line);box-shadow:none;border-radius:9px;padding:9px 13px;font-weight:650;font-size:13px;min-height:44px}
+      .mc13-data{position:relative}.mc13-data summary{cursor:pointer;list-style:none;display:flex;align-items:center}.mc13-data summary::-webkit-details-marker{display:none}.mc13-data-menu{position:absolute;right:0;top:49px;width:170px;padding:8px;display:grid;gap:6px;background:var(--surface);border:1px solid var(--line);border-radius:12px;z-index:20;box-shadow:0 12px 30px #0003}
+      .mc13-data-menu #resetData{color:var(--bad)}.mc13-menu-toggle{display:none}
+      .shell{grid-template-columns:225px minmax(0,1fr);gap:24px;margin-top:22px}
+      .sidebar{background:#0f172a!important;border:1px solid #263146!important;color:#eef2ff;border-radius:14px;box-shadow:none;padding:12px;top:16px}.sidebar .sidebar-brand{display:none}.sidebar .quick-stats{display:none}
+      .sidebar .nav-label{color:#aebad0;font-size:11px;letter-spacing:.09em}.sidebar .tabs{gap:3px}.sidebar .tab{min-height:44px;color:#dce4f4;background:transparent;font-weight:600;padding:9px 10px;border-radius:8px;line-height:1.22}.sidebar .tab.active{background:#6a3bb7;color:#fff}.sidebar .tab .ico{color:inherit;background:#ffffff12;border-color:#ffffff14}
+      #medcidHomeLegacy[hidden]{display:none!important}#medcidHomeV13{display:grid;gap:18px;min-width:0}
+      #medcidHomeV13 h1,#medcidHomeV13 h2,#medcidHomeV13 h3,#medcidHomeV13 p{margin:0;line-height:1.35;color:var(--text)}
+      #medcidHomeV13 h1{font-size:clamp(26px,3vw,36px);letter-spacing:-.045em;font-weight:760}
+      #medcidHomeV13 h2{font-size:18px;font-weight:730;letter-spacing:-.025em}
+      #medcidHomeV13 h3{font-size:clamp(22px,2.5vw,31px);letter-spacing:-.035em;overflow-wrap:anywhere}
+      #medcidHomeV13 .mc13-muted{font-size:13px;color:var(--muted);line-height:1.5}
+      .mc13-heading,.mc13-card-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+      .mc13-period{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:7px 10px;font-size:12px;color:var(--muted);white-space:normal;text-align:center}
+      .mc13-card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:19px;min-width:0;box-shadow:none}
+      .mc13-next{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:22px;border-left:4px solid var(--primary);padding:23px 20px;background:var(--surface)}
+      .mc13-next .mc13-label{display:flex;align-items:center;gap:7px;color:var(--primary);font-size:13px;font-weight:750;margin-bottom:9px}
+      .mc13-next h3{margin-bottom:7px!important}.mc13-next .mc13-muted{max-width:650px}
+      .mc13-next-actions{display:grid;gap:7px;min-width:190px}
+      .mc13-btn,.mc13-link{border:1px solid var(--line);background:var(--surface-2);color:var(--text);font-weight:650;min-height:44px;border-radius:9px;padding:10px 14px;font-size:13px;line-height:1.2;white-space:normal;text-align:center;cursor:pointer}
+      .mc13-btn.primary{background:#6a3bb7;color:#fff;border-color:#6a3bb7;font-weight:750}.dark .mc13-btn.primary{background:#b299f3;border-color:#b299f3;color:#120f1e}
+      .mc13-link{border-color:transparent;background:transparent;color:var(--primary);padding:8px;font-size:13px}
+      .mc13-overview{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+      .mc13-counts{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}.mc13-count{font-size:12px;color:var(--muted);background:var(--surface-2);border-radius:6px;padding:6px 9px}.mc13-count.late{color:#a33b14}.dark .mc13-count.late{color:#ffb18f}
+      .mc13-agenda{display:grid;margin-top:9px}.mc13-row{display:grid;grid-template-columns:32px minmax(0,1fr) auto;gap:10px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line)}.mc13-row:last-child{border:0;padding-bottom:0}
+      .mc13-row-icon{width:32px;height:32px;display:grid;place-items:center;border-radius:8px;color:var(--primary);background:var(--surface-2);font-weight:800}.mc13-row strong{font-size:13px;display:block;line-height:1.4;overflow-wrap:anywhere}.mc13-row small{font-size:11.5px;color:var(--muted);display:block;overflow-wrap:anywhere}.mc13-when{font-size:11.5px;max-width:110px;text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+      .mc13-empty{padding:20px 0 8px;color:var(--muted);font-size:13px}
+      .mc13-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin:14px 0}.mc13-day{text-align:center;display:grid;gap:6px;font-size:11px;color:var(--muted)}.mc13-day b{display:grid;place-items:center;min-height:34px;border:1px solid var(--line);border-radius:8px;color:var(--text);font-size:12px;font-weight:650}.mc13-day.active b{background:#6a3bb7;color:white;border-color:#6a3bb7}.dark .mc13-day.active b{background:#b299f3;color:#120f1e;border-color:#b299f3}.mc13-day.current b{outline:2px solid var(--accent);outline-offset:1px}
+      .mc13-weekmetrics{display:grid;grid-template-columns:1fr 1fr;gap:8px}.mc13-metric{padding:11px;border:1px solid var(--line);border-radius:9px;min-width:0}.mc13-metric b{display:block;font-size:23px;letter-spacing:-.035em;font-variant-numeric:tabular-nums;line-height:1.2}.mc13-metric span{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}.mc13-metric small{display:block;font-size:11px;line-height:1.4;margin-top:4px;color:var(--muted)}
+      .mc13-bottom{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px}.mc13-minor{display:flex;align-items:center;justify-content:space-between;gap:10px}.mc13-minor h2{font-size:15px!important;margin-bottom:3px!important}.mc13-minor p{overflow-wrap:anywhere}
+      .mc13-footer{font-size:12px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+      @media(max-width:1050px){.app{padding:14px}.shell{grid-template-columns:190px minmax(0,1fr);gap:14px}.mc13-overview,.mc13-bottom{grid-template-columns:1fr}.mc13-next{grid-template-columns:1fr}.mc13-next-actions{display:flex;flex-wrap:wrap}.mc13-next-actions>button{flex:1}}
+      @media(max-width:720px){.app{padding:10px}.mc13-header.hero{padding:9px 10px;grid-template-columns:1fr auto}.mc13-header .hero-actions{gap:5px;flex-wrap:nowrap}.mc13-header .btn,.mc13-data summary,.mc13-menu-toggle{padding:8px;font-size:12px}.mc13-mark{width:33px;height:33px}.mc13-brand{gap:7px}.mc13-brand b{font-size:13px}.mc13-brand small{font-size:11px}.mc13-menu-toggle{display:block}.shell{display:block;margin-top:15px}.sidebar{display:none!important;position:static;max-height:none;margin-bottom:14px}.mc13-menu-open .sidebar{display:block!important}.sidebar .tabs{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible}.sidebar .nav-label{grid-column:1/-1}.sidebar .tab{width:100%;white-space:normal;text-align:left}.mc13-card{padding:15px}.mc13-next{padding:19px 15px;gap:13px}#medcidHomeV13{gap:13px}.mc13-overview,.mc13-bottom{gap:13px}.mc13-period{max-width:125px}.mc13-next-actions{display:grid;min-width:0}.mc13-minor{align-items:flex-start}.mc13-weekmetrics{gap:7px}.mc13-metric{padding:9px}.mc13-card-head .mc13-link{padding:6px}}
+      @media(max-width:360px){.mc13-header .hero-actions{flex-wrap:wrap}.mc13-heading{align-items:start}.mc13-row{grid-template-columns:28px minmax(0,1fr) auto}.mc13-when{max-width:76px}}
+      @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before,*:after{animation:none!important;transition:none!important}}
+    `;document.head.append(st);
+    root.addEventListener('click',e=>{
+      const b=e.target.closest('button[data-home-route],button[data-home-done],button[data-home-export]');if(!b)return;
+      if(b.hasAttribute('data-home-export')){exportData();return;}
+      if(b.hasAttribute('data-home-done')){const first=pendingReviewsHome().find(x=>String(x.g.id)===b.dataset.groupId&&String(x.i.id)===b.dataset.itemId);if(first){completeReview(first.g.id,first.i.id);render();root.querySelector('.mc13-next button')?.focus();}return;}
+      showTab(b.dataset.homeRoute);
+      if(b.dataset.homeRoute==='horario'&&b.dataset.homeReview==='true')setTimeout(()=>$('#v11CalendarSection')?.scrollIntoView({block:'start',behavior:'instant'}),30);
+    });
+    document.querySelector('.sidebar')?.addEventListener('click',e=>{if(e.target.closest('.tab')){document.body.classList.remove('mc13-menu-open');$('#mc13Menu')?.setAttribute('aria-expanded','false');}});
+  }
+  const button=(label,route,cls='mc13-link',review=false)=>'<button type="button" class="'+cls+'" data-home-route="'+route+'"'+(review?' data-home-review="true"':'')+'>'+esc(label)+'</button>';
+  function render(){
+    const root=$('#medcidHomeV13');if(!root)return;
+    const d=today(),offset=(parseISO(d).getDay()+6)%7,start=shift(d,-offset),prev=shift(start,-7),prevEnd=shift(prev,offset),m=metrics(start,d),p=metrics(prev,prevEnd);
+    const reviews=pendingReviewsHome(),late=reviews.filter(x=>x.i.date<d).length,due=reviews.length-late,a=action(reviews,d),agenda=dayAgenda(d),exam=nextExam(d);
+    const week=Array.from({length:7},(_,i)=>{const date=shift(start,i),active=m.days.has(date);return '<div class="mc13-day '+(active?'active ':'')+(date===d?'current':'')+'" aria-label="'+labels[i]+', '+fmt(date)+(active?', estudo registrado':'')+(date===d?', hoje':'')+'"><span>'+labels[i]+'</span><b>'+date.slice(-2)+'</b></div>';}).join('');
+    const metric=(label,value,sub)=>'<div class="mc13-metric"><span>'+esc(label)+'</span><b>'+esc(value)+'</b><small>'+esc(sub)+'</small></div>';
+    const rows=agenda.slice(0,4).map(x=>'<div class="mc13-row"><span class="mc13-row-icon" aria-hidden="true">'+icon(x.kind)+'</span><div><strong>'+esc(x.title)+'</strong>'+(x.meta?'<small>'+esc(x.meta)+'</small>':'')+'</div><span class="mc13-when">'+esc(x.when)+'</span></div>').join('');
+    let backup=null;try{backup=localStorage.getItem(BACKUP_KEY);}catch(e){}const backupAge=backup?Math.floor((Date.now()-Date.parse(backup))/86400000):null;
+    root.innerHTML='<div class="mc13-heading"><div><h1>Olá, Cid.</h1><p class="mc13-muted">'+esc(parseISO(d).toLocaleDateString('pt-BR',{weekday:'long',day:'numeric',month:'long'}))+'</p></div><span class="mc13-period">'+esc(state.config?.cycleName||'Semestre atual')+'</span></div>'+
+      '<section class="mc13-card mc13-next" aria-labelledby="mc13NextTitle"><div><div class="mc13-label"><span aria-hidden="true">'+icon(a.kind)+'</span> '+esc(a.label)+'</div><h3 id="mc13NextTitle">'+esc(a.title)+'</h3><p class="mc13-muted">'+esc(a.desc)+'</p><div class="mc13-counts"><span class="mc13-count'+(late?' late':'')+'">'+late+' atrasada'+(late===1?'':'s')+'</span><span class="mc13-count">'+due+' '+(due===1?'revisão':'revisões')+' hoje</span></div></div><div class="mc13-next-actions">'+button(a.cta,a.route,'mc13-btn primary',!!a.review)+(a.review?'<button type="button" class="mc13-btn" data-home-done data-group-id="'+esc(a.review.g.id)+'" data-item-id="'+esc(a.review.i.id)+'">Marcar revisão concluída</button>':'')+'</div></section>'+
+      '<div class="mc13-overview"><section class="mc13-card"><div class="mc13-card-head"><h2>Agenda de hoje</h2>'+button('Ver agenda','horario')+'</div><p class="mc13-muted">Aulas, avaliações e estudo planejado</p><div class="mc13-agenda">'+(rows||'<p class="mc13-empty">Nada programado para hoje. Consulte seu horário ou monte o plano da semana.</p>')+'</div>'+(agenda.length>4?'<p class="mc13-muted" style="margin-top:10px">+'+(agenda.length-4)+' na agenda</p>':'')+'</section>'+
+      '<section class="mc13-card"><div class="mc13-card-head"><h2>Esta semana</h2>'+button('Ver evolução','progresso')+'</div><p class="mc13-muted">'+fmt(start)+' – '+fmt(shift(start,6))+' · '+m.days.size+' de 7 dias ativos</p><div class="mc13-week">'+week+'</div><div class="mc13-weekmetrics">'+metric('Tempo registrado',duration(m.minutes),delta(m.minutes,p.minutes,' min'))+metric('Questões feitas',String(m.total),delta(m.total,p.total))+metric('Acerto',m.acc===null?'—':m.acc+'%',m.acc===null?'Sem questões registradas':m.correct+'/'+m.total+' acertos · '+delta(m.acc,p.acc,' pp'))+metric('Revisões concluídas',String(m.reviews),delta(m.reviews,p.reviews))+'</div></section></div>'+
+      '<div class="mc13-bottom"><section class="mc13-card mc13-minor"><div><h2>Plano de 7 dias</h2><p class="mc13-muted">'+(arr(state.recovery?.plan).some(x=>planDate(x)>=d)?'Acompanhe seus blocos planejados.':'Nenhum plano futuro registrado.')+'</p></div>'+button('Abrir plano','plano7')+'</section><section class="mc13-card mc13-minor"><div><h2>Próxima prova</h2><p class="mc13-muted">'+(exam?esc(exam.s.name)+' · '+fmt(exam.date):'Nenhuma prova futura cadastrada.')+'</p></div>'+button('Prioridades','diagnostico')+'</section></div>'+
+      '<footer class="mc13-footer"><span>'+(!backup?'Nenhum backup exportado neste dispositivo.':Number.isFinite(backupAge)?'Último backup: '+Math.max(0,backupAge)+' dia(s) atrás.':'Backup disponível.')+'</span><button class="mc13-link" data-home-export type="button">Exportar backup</button></footer>';
+  }
+  const priorRender=renderAll;renderAll=function(){const r=priorRender.apply(this,arguments);render();return r;};
+  const priorInit=init;init=function(){const r=priorInit.apply(this,arguments);mount();render();return r;};
+})();
