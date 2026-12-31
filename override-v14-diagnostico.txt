@@ -1,0 +1,60 @@
+/* MEDCID v14 — diagnóstico acadêmico compacto, sem questionário de rotina.
+   O histórico de respostas permanece intacto no estado e nos backups. */
+(function(){
+  const fields=['angelsHours','angelsBacklog','angelsExams','angelsProjects','angelsReason'];
+  renderDiagnosis=function(){
+    const p=state.recovery.profile;
+    const vals=[p.hours??3,p.backlog??0,p.exams??0,p.projects??0,p.reason||'Falta de planejamento'];
+    fields.forEach((id,i)=>{const el=$('#'+id);if(el)el.value=vals[i];});
+  };
+  saveDiagnosis=function(){
+    const controls=fields.map(id=>$('#'+id));
+    if(controls.some(el=>!el))return;
+    const [hours,backlog,exams,projects,reason]=controls;
+    for(const el of controls.slice(0,4)){
+      if(el.value.trim()===''||!el.checkValidity()){
+        el.reportValidity();el.focus();return toast('Confira os valores do contexto do ciclo.');
+      }
+    }
+    const old=state.recovery.profile;
+    state.recovery.profile={...old,hours:Number(hours.value),backlog:Number(backlog.value),exams:Number(exams.value),projects:Number(projects.value),reason:reason.value,start:old.start||todayISO()};
+    // Não reescrever selfScores: a autoavaliação foi retirada da interface.
+    save();renderAll();toast('Contexto salvo e prioridades atualizadas.');
+  };
+  function compactDiagnosis(){
+    const panel=$('#diagnostico'),grid=panel?.querySelector('.diagnosis-layout');
+    if(!grid||grid.dataset.compact==='true')return;
+    grid.dataset.compact='true';
+    $('#diagnosisQuestionList')?.closest('article')?.remove();
+    $('#diagnosisScoreRing')?.remove();
+    $('#diagnosisReading')?.remove();
+    const context=grid.querySelector('article');
+    context?.classList.remove('angels-banner');context?.classList.add('mc14-context');
+    context?.querySelector('.rec')?.remove();
+    const head=panel.querySelector('.section-head');
+    head?.querySelector('.badge')?.remove();
+    head?.querySelector('.eyebrow')?.remove();
+    const heading=head?.querySelector('h2'),description=head?.querySelector('p');
+    if(heading)heading.textContent='Diagnóstico & Prioridades';
+    if(description)description.textContent='Ajuste sua disponibilidade e as prioridades acadêmicas para planejar a semana.';
+    const saveBtn=$('#saveDiagnosis');
+    if(saveBtn){saveBtn.textContent='Salvar contexto';saveBtn.classList.remove('full');}
+    controlsRequired();
+    const style=document.createElement('style');style.id='mc14-diagnostico-style';
+    style.textContent=`
+      #diagnostico .diagnosis-layout[data-compact="true"]{display:block;grid-template-columns:none}
+      #diagnostico .mc14-context{padding:18px;border-radius:14px;box-shadow:none}
+      #diagnostico .mc14-context h2{margin:0 0 12px;font-size:18px}
+      #diagnostico .mc14-context .form.grid.two{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+      #diagnostico .mc14-context .field{min-width:0}
+      #diagnostico .mc14-context .field label{font-size:12px;line-height:1.35}
+      #diagnostico .mc14-context .field input,#diagnostico .mc14-context .field select{width:100%;min-height:44px}
+      #diagnostico #saveDiagnosis{margin-top:13px;border-radius:9px;box-shadow:none;min-height:44px}
+      body.dark #diagnostico #saveDiagnosis{background:#b299f3;color:#120f1e}
+      @media(max-width:930px){#diagnostico .mc14-context .form.grid.two{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @media(max-width:390px){#diagnostico .mc14-context{padding:14px}#diagnostico #saveDiagnosis{width:100%}}
+    `;document.head.append(style);
+  }
+  function controlsRequired(){fields.slice(0,4).forEach(id=>{const el=$('#'+id);if(el)el.required=true;});}
+  const before=init;init=function(){const r=before.apply(this,arguments);compactDiagnosis();return r;};
+})();
